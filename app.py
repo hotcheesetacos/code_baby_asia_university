@@ -306,6 +306,10 @@ ul.l li{flex-wrap:wrap}.acts{display:flex;gap:8px;align-items:center}
 details.ed{flex-basis:100%}details.ed summary{cursor:pointer;color:var(--g);font-size:.95rem;font-weight:600}
 .sum div.bad{background:var(--redb);color:var(--red)}
 @media print{.noprint{display:none!important}body{background:#fff}.chart,table,ul.l li{break-inside:avoid}}
+.pred-grid{display:grid;grid-template-columns:1fr 1fr;gap:16px;align-items:center}
+@media(max-width:600px){.pred-grid{grid-template-columns:1fr}}
+.pred-grid select,.pred-grid input[type="range"]{width:100%}
+input[type="range"]{accent-color:#6ea8fe;cursor:pointer;padding:4px 0;border:0;background:transparent}
 """
 
 
