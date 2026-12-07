@@ -1142,35 +1142,104 @@ def view_sdg_pred(s, me, role, q):
     default_drop = 0.0 if c is None else max(0.0, min(12.0, round(-c, 1)))
     try:
         drop_pct = float(q.get("drop", [str(default_drop)])[0]) if q.get("prev_c") == n else default_drop
-        drop_pct = max(0.0, min(20.0, drop_pct))
+        drop_pct = max(0.0, min(12.0, round(drop_pct, 1)))
     except ValueError:
         drop_pct = default_drop
     drop = drop_pct / 100.0
 
-    opts = "".join(f'<option value="{esc(nm)}"{" selected" if nm == n else ""}>{esc(nm)}</option>' for nm in names)
-    h = ('<h2>SDGs 達標預測（2030 情境推算）</h2>'
-         '<form method="get" action="/"><input type="hidden" name="mod" value="sdg"><input type="hidden" name="tab" value="sdg_pred">'
-         f'<input type="hidden" name="prev_c" value="{esc(n)}">'
-         f'<div class="row"><label>國家／地區<select name="country">{opts}</select></label>'
-         f'{fld("drop", "假設每年下降率 (%)", "number", f"min=\"0\" max=\"20\" step=\"0.1\" value=\"{drop_pct:.1f}\"")}'
-         '<button class="btn">重新推算</button></div></form>')
-
-    pts = {yr: sdg_val(r, yr) for yr in range(2020, y0 + 1) if sdg_val(r, yr) is not None}
-    for yr in range(y0, 2031):
-        pts[yr] = round(v0 * ((1 - drop) ** (yr - y0)), 2)
-    p30 = pts[2030]
+    # 計算實際值與預測值
+    actual_pts = [(yr, sdg_val(r, yr)) for yr in range(2020, y0 + 1) if sdg_val(r, yr) is not None]
+    proj_pts = [(yr, round(v0 * ((1 - drop) ** (yr - y0)), 2)) for yr in range(y0, 2031)]
+    p30 = proj_pts[-1][1]
     st_lbl = status_of(p30)
 
-    h += sdg_line_chart([(f"{n}（實線為實際值，虛線為預測）", "#0b5d4b", pts)], list(range(2020, 2031)), dashed_from=y0)
-    h += (f'<div class="sum"><div><b>{v0:.1f}‰</b>{y0} 年最新實際值</div>'
-          f'<div><b>{p30:.1f}‰</b>2030 年預測值（{st_lbl}）</div></div>')
+    # Y 軸刻度對齊第二張圖（以 4 為間隔：0, 4, 8, 12, 16）
+    max_val = max([v for _, v in actual_pts + proj_pts] + [TARGET])
+    if max_val <= 14.5:
+        hi, step_y = 16.0, 4.0
+    elif max_val <= 22.0:
+        hi, step_y = 24.0, 4.0
+    else:
+        step_y = 10.0
+        hi = math.ceil((max_val * 1.1) / step_y) * step_y
+
+    W, H, L, R, T, B = 680, 320, 48, 22, 24, 38
+    X = lambda yr: L + (W - L - R) * (yr - 2020) / 10.0
+    Y = lambda v: T + (H - T - B) * (1.0 - v / hi)
+
+    svg = [f'<svg id="pred-svg" viewBox="0 0 {W} {H}" class="svg" role="img" aria-label="SDGs 達標預測圖">']
+    yv = 0.0
+    while yv <= hi + 1e-6:
+        y = Y(yv)
+        lbl = f"{int(yv)}" if yv.is_integer() else f"{yv:.1f}"
+        svg.append(f'<line x1="{L}" x2="{W - R}" y1="{y:.1f}" y2="{y:.1f}" class="gl"/>'
+                   f'<text x="{L - 10}" y="{y + 4:.1f}" text-anchor="end" class="tx">{lbl}</text>')
+        yv += step_y
+
+    for yr in range(2020, 2031):
+        x = X(yr)
+        svg.append(f'<text x="{x:.1f}" y="{H - B + 20}" text-anchor="middle" class="tx">{yr}</text>')
+
+    # 12‰ 目標紅色虛線（與第二張圖相同文字與位置）
+    ty = Y(TARGET)
+    svg.append(f'<line x1="{L}" x2="{W - R}" y1="{ty:.1f}" y2="{ty:.1f}" class="tl"/>'
+               f'<text x="{W - R - 4}" y="{ty - 6:.1f}" text-anchor="end" class="tt">SDG 目標 12‰</text>')
+
+    # 實際值：藍綠色實線＋實心圓點
+    if len(actual_pts) >= 2:
+        p_act = " ".join(f"{X(yr):.1f},{Y(v):.1f}" for yr, v in actual_pts)
+        svg.append(f'<polyline fill="none" stroke="#1696a7" stroke-width="2.6" stroke-linejoin="round" points="{p_act}"/>')
+    for yr, v in actual_pts:
+        svg.append(f'<circle cx="{X(yr):.1f}" cy="{Y(v):.1f}" r="4" fill="#1696a7">'
+                   f'<title>{esc(n)} {yr} 年（實際值）：{v:.1f}‰</title></circle>')
+
+    # 預測值：橘色粗虛線（無圓點，與第二張圖完全一致）
+    p_proj = " ".join(f"{X(yr):.1f},{Y(v):.1f}" for yr, v in proj_pts)
+    svg.append(f'<polyline id="pred-line" fill="none" stroke="#f58518" stroke-width="2.6" '
+               f'stroke-dasharray="6 5" stroke-linejoin="round" points="{p_proj}"/>')
+    svg.append("</svg>")
+
+    opts = "".join(f'<option value="{esc(nm)}"{" selected" if nm == n else ""}>{esc(nm)}</option>' for nm in names)
+    h = (
+        '<h2>SDGs 達標預測</h2>'
+        '<form id="pred-form" method="get" action="/" class="card">'
+        '<input type="hidden" name="mod" value="sdg"><input type="hidden" name="tab" value="sdg_pred">'
+        f'<input type="hidden" name="prev_c" value="{esc(n)}">'
+        '<div class="pred-grid">'
+        f'<label>國家／地區<select name="country" onchange="this.form.submit()">{opts}</select></label>'
+        f'<label><span>假設每年下降率：<b id="drop-txt">{drop_pct:.1f}%</b></span>'
+        f'<input id="drop-rng" name="drop" type="range" min="0" max="12" step="0.1" value="{drop_pct:.1f}" '
+        'onchange="this.form.submit()"></label>'
+        '</div></form>'
+        '<div class="card">'
+        '<div class="legend">'
+        f'<span><i style="background:#1696a7"></i>{esc(n)}（實際值）</span>'
+        '<span><i style="background:#f58518"></i>預測</span>'
+        '</div>'
+        + "".join(svg) +
+        '</div>'
+        f'<div class="sum"><div><b>{v0:.1f}‰</b>{y0} 年最新實際值</div>'
+        f'<div><b>{p30:.1f}‰</b>2030 年預測值（{st_lbl}）</div></div>'
+    )
+
     if v0 <= TARGET:
         h += f'<div class="msg ok">{esc(n)} 目前（{y0} 年）{v0:.1f}‰，已低於 12‰ 目標，重點是維持成果。</div>'
     else:
         need = (1 - (TARGET / v0) ** (1 / (2030 - y0))) * 100
         h += f'<div class="msg">{esc(n)} 目前（{y0} 年）{v0:.1f}‰，要在 2030 年達標，每年需下降約 <b>{need:.1f}%</b>。</div>'
-    h += (f'<p class="mu">近 10 年（{y0 - 10}→{y0}）實際年均變化 {fmt_pct(c)}。預測為依假設下降率推算的情境，並非實際預估。</p>'
-          f'<p class="mu">{esc(SOURCE_NOTE)}</p>')
+
+    # 拖動滑桿時即時更新百分比與橘色預測虛線，放開滑鼠後自動送出更新下方指標
+    h += (
+        f'<script>(function(){{var r=document.getElementById("drop-rng"),t=document.getElementById("drop-txt"),'
+        f'l=document.getElementById("pred-line");if(!r||!l)return;var y0={y0},v0={v0},hi={hi},'
+        f'L={L},R={R},T={T},B={B},W={W},H={H};r.addEventListener("input",function(){{'
+        f'var d=parseFloat(r.value)||0;t.textContent=d.toFixed(1)+"%";var pts=[];'
+        f'for(var yr=y0;yr<=2030;yr++){{var v=v0*Math.pow(1-d/100,yr-y0);'
+        f'var x=L+(W-L-R)*(yr-2020)/10,y=T+(H-T-B)*(1-v/hi);pts.push(x.toFixed(1)+","+y.toFixed(1));}}'
+        f'l.setAttribute("points",pts.join(" "));}});}})();</script>'
+        f'<p class="mu">近 10 年（{y0 - 10}→{y0}）實際年均變化 {fmt_pct(c)}。預測為依假設下降率推算的情境，並非實際預估。</p>'
+        f'<p class="mu">{esc(SOURCE_NOTE)}</p>'
+    )
     return h
 
 
