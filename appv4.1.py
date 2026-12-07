@@ -19,6 +19,7 @@ import hmac
 import html
 import json
 import math
+import os
 import secrets
 import sys
 import threading
@@ -32,7 +33,7 @@ from urllib.parse import parse_qs, urlencode, urlparse
 import newborn_care_system_v3 as nc
 from newborn_care_system_v3 import CareSystem, PermissionDenied, MODE_NAME, ROLE_NAME, PERMISSIONS
 
-PORT = 8000
+PORT = int(os.environ.get("PORT", 8000))
 LOCK = threading.Lock()
 ACCOUNTS_FILE = Path("accounts.json")
 SESSION_TTL = 7 * 24 * 3600          # 登入有效 7 天
@@ -976,7 +977,7 @@ class Handler(BaseHTTPRequestHandler):
 
 
 def main():
-    host = "0.0.0.0" if "--lan" in sys.argv else "127.0.0.1"
+    host = "0.0.0.0" if ("--lan" in sys.argv or "PORT" in os.environ) else "127.0.0.1"
     srv = ThreadingHTTPServer((host, PORT), Handler)
     print(f"伺服器已啟動：http://127.0.0.1:{PORT}　（Ctrl+C 結束）")
     if host == "0.0.0.0":
