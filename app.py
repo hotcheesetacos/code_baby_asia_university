@@ -24,6 +24,8 @@ import secrets
 import sys
 import threading
 import time
+import urllib.error
+import urllib.request
 from datetime import date, datetime, timedelta
 from email.parser import BytesParser
 from email.policy import default as email_default_policy
@@ -46,7 +48,103 @@ MIN_PW = 8
 SESSIONS = {}                        # token -> {"user","csrf","exp"}
 FAILS = {}                           # (ip, 帳號) -> (錯誤次數, 鎖定到何時)
 CTX = {"csrf": ""}                   # 目前這個請求的 CSRF token（在 LOCK 內使用）
+# ───────────────────────── GitHub Gist 实时云端同步 ─────────────────────────
+GIST_ID = os.environ.get("GIST_ID", "").strip()
+GITHUB_TOKEN = os.environ.get("GITHUB_TOKEN", "").strip()
+GIST_ETAG = None
+GIST_LAST_CHECK = 0.0
+NEWBORN_FILE = getattr(sys.modules.get("newborn_care_system_v3"), "DATA_FILE", Path("newborn_data.json"))
+SYNC_FILES = [
+    (NEWBORN_FILE, "newborn_data.json"),
+    (ACCOUNTS_FILE, "accounts.json"),
+    (SDG_DATA_FILE, "countries.json"),
+]
 
+
+def gist_pull(force=False):
+    """从 GitHub Gist 实时读取最新 JSON（使用 ETag 缓存，未变更时不消耗 API 额度）。"""
+    global GIST_ETAG, GIST_LAST_CHECK
+    if not (GIST_ID and GITHUB_TOKEN):
+        return
+    now = time.time()
+    if not force and (now - GIST_LAST_CHECK < 3.0):
+        return
+    GIST_LAST_CHECK = now
+    headers = {
+        "Authorization": f"Bearer {GITHUB_TOKEN}",
+        "Accept": "application/vnd.github+json",
+        "User-Agent": "SDGs322-NewbornCare-App",
+    }
+    if GIST_ETAG and not force:
+        headers["If-None-Match"] = GIST_ETAG
+    req = urllib.request.Request(f"https://api.github.com/gists/{GIST_ID}", headers=headers)
+    try:
+        with urllib.request.urlopen(req, timeout=8) as resp:
+            GIST_ETAG = resp.headers.get("ETag")
+            payload = json.loads(resp.read().decode("utf-8"))
+        files = payload.get("files", {})
+        for local_path, fname in SYNC_FILES:
+            if fname not in files:
+                continue
+            raw = (files[fname].get("content") or "").strip()
+            if not raw:
+                local_path.unlink(missing_ok=True)
+                continue
+            parsed = json.loads(raw)
+            if not parsed:
+                local_path.unlink(missing_ok=True)
+            else:
+                formatted = json.dumps(parsed, ensure_ascii=False, indent=2)
+                if not local_path.exists() or local_path.read_text(encoding="utf-8") != formatted:
+                    local_path.write_text(formatted, encoding="utf-8")
+    except urllib.error.HTTPError as e:
+        if e.code != 304:
+            print(f"[Gist Pull 警告] HTTP {e.code}")
+    except Exception as e:
+        print(f"[Gist Pull 警告] {e}")
+
+
+def gist_push():
+    """本地资料一有变动，立即将最新 JSON 推送到 GitHub Gist。"""
+    global GIST_ETAG, GIST_LAST_CHECK
+    if not (GIST_ID and GITHUB_TOKEN):
+        return
+    files_payload = {}
+    for local_path, fname in SYNC_FILES:
+        if local_path.exists():
+            txt = local_path.read_text(encoding="utf-8").strip()
+            files_payload[fname] = {"content": txt if txt else "{}"}
+        else:
+            files_payload[fname] = {"content": "{}"}
+    body = json.dumps({"files": files_payload}, ensure_ascii=False).encode("utf-8")
+    req = urllib.request.Request(
+        f"https://api.github.com/gists/{GIST_ID}",
+        data=body,
+        method="PATCH",
+        headers={
+            "Authorization": f"Bearer {GITHUB_TOKEN}",
+            "Accept": "application/vnd.github+json",
+            "Content-Type": "application/json; charset=utf-8",
+            "User-Agent": "SDGs322-NewbornCare-App",
+        },
+    )
+    try:
+        with urllib.request.urlopen(req, timeout=8) as resp:
+            GIST_ETAG = resp.headers.get("ETag")
+            GIST_LAST_CHECK = time.time()
+    except Exception as e:
+        print(f"[Gist Push 警告] {e}")
+
+
+_orig_care_save = CareSystem.save
+
+
+def _synced_care_save(self):
+    _orig_care_save(self)
+    gist_push()
+
+
+CareSystem.save = _synced_care_save
 CARE_TABS = [("log", "今日記錄"), ("note", "通知"), ("grow", "成長"),
              ("vac", "疫苗"), ("rec", "病歷庫"), ("set", "設定")]
 SDG_TABS = [("sdg_home", "總覽排名"), ("sdg_intro", "SDGs 介紹"), ("sdg_stats", "全球統計"),
@@ -205,6 +303,7 @@ def save_accounts(acc):
         ACCOUNTS_FILE.chmod(0o600)
     except OSError:
         pass
+    gist_push()
 
 
 def validate_new_account(username, pw, pw2=None):
@@ -1601,10 +1700,12 @@ def handle_action(f, me):
         nc.DATA_FILE.unlink(missing_ok=True)
         ACCOUNTS_FILE.unlink(missing_ok=True)
         SESSIONS.clear()
+        gist_push()
         return "已清除所有資料與帳號。", True
     elif act == "sdg_reset":
         s._check(me, "manage_roles")
         SDG_DATA_FILE.unlink(missing_ok=True)
+        gist_push()
         return "已還原為系統內建的 SDGs 3.2.2 資料庫。", True
     else:
         raise ValueError("未知的動作")
@@ -1657,6 +1758,7 @@ class Handler(BaseHTTPRequestHandler):
             return self._send(200, "ok", "text/plain; charset=utf-8")
         q = parse_qs(u.query)
         with LOCK:
+            gist_pull()
             tok, sess = self._session()
             has, accs = nc.DATA_FILE.exists(), load_accounts()
             if u.path == "/":
@@ -1703,6 +1805,7 @@ class Handler(BaseHTTPRequestHandler):
         ip = self.client_address[0]
 
         with LOCK:
+            gist_pull(force=True)
             tok, sess = self._session()
             has, accs = nc.DATA_FILE.exists(), load_accounts()
 
@@ -1734,6 +1837,7 @@ class Handler(BaseHTTPRequestHandler):
                     ok, msg, recs = import_sdg_csv(csv_bytes.decode("utf-8-sig"))
                     if ok:
                         SDG_DATA_FILE.write_text(json.dumps(recs, ensure_ascii=False, indent=2), encoding="utf-8")
+                        gist_push()
                     qs = {"mod": "sdg", "tab": "sdg_admin", "msg": msg}
                     if ok:
                         qs["ok"] = "1"
@@ -1808,6 +1912,7 @@ class Handler(BaseHTTPRequestHandler):
 
 
 def main():
+    gist_pull(force=True)
     host = "0.0.0.0" if ("--lan" in sys.argv or "PORT" in os.environ) else "127.0.0.1"
     srv = ThreadingHTTPServer((host, PORT), Handler)
     print(f"伺服器已啟動：http://127.0.0.1:{PORT} （Ctrl+C 結束）")
