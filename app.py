@@ -317,7 +317,9 @@ def page(body, title="新生兒 28 天照護與 SDGs 3.2.2 平台", narrow=False
     return (f'<!DOCTYPE html><html lang="zh-Hant"><head><meta charset="utf-8">'
             f'<meta name="viewport" content="width=device-width, initial-scale=1">'
             f'<title>{esc(title)}</title><style>{CSS}</style></head><body>'
-            f'<main class="{"narrow" if narrow else ""}">{body}</main></body></html>')
+            f'<main class="{"narrow" if narrow else ""}">{body}</main>'
+            f'<script>setInterval(function(){{fetch("/ping").catch(function(){{}});}},300000);</script>'
+            f'</body></html>')
 
 
 # ───────────────────────── 表單小工具 ─────────────────────────
@@ -1651,6 +1653,8 @@ class Handler(BaseHTTPRequestHandler):
 
     def do_GET(self):
         u = urlparse(self.path)
+        if u.path == "/ping":
+            return self._send(200, "ok", "text/plain; charset=utf-8")
         q = parse_qs(u.query)
         with LOCK:
             tok, sess = self._session()
